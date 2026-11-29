@@ -153,6 +153,10 @@ export default function SourcesPage() {
   }
 
   const applyPreset = (id: string) => {
+    if (id === "__custom__") {
+      setPresetId("")
+      return
+    }
     setPresetId(id)
     const p = presets.find((x) => x.id === id)
     if (!p) return
@@ -383,12 +387,12 @@ export default function SourcesPage() {
             <div className="max-h-[70vh] space-y-4 overflow-y-auto pr-1">
               <div className="space-y-1.5">
                 <Label htmlFor="src-preset">Known service (optional)</Label>
-                <Select value={presetId} onValueChange={applyPreset}>
+                <Select value={presetId || "__custom__"} onValueChange={applyPreset}>
                   <SelectTrigger id="src-preset" className="w-full">
                     <SelectValue placeholder="Custom / manual" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="">Custom / manual</SelectItem>
+                    <SelectItem value="__custom__">Custom / manual</SelectItem>
                     {presets.map((p) => (
                       <SelectItem key={p.id} value={p.id}>{p.label}</SelectItem>
                     ))}
