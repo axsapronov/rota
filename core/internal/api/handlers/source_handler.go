@@ -74,6 +74,11 @@ func (h *SourceHandler) Create(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"failed to create source"}`, http.StatusInternalServerError)
 		return
 	}
+	if req.AuthSecret != "" {
+		if err := h.sourceSvc.StoreSecret(r.Context(), src.ID, req.AuthSecret); err != nil {
+			h.logger.Error("failed to store source secret", "source_id", src.ID, "error", err)
+		}
+	}
 	writeJSON(w, http.StatusCreated, src)
 }
 
@@ -101,6 +106,11 @@ func (h *SourceHandler) Update(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"source not found or update failed"}`, http.StatusNotFound)
 		return
 	}
+	if req.AuthSecret != "" {
+		if err := h.sourceSvc.StoreSecret(r.Context(), id, req.AuthSecret); err != nil {
+			h.logger.Error("failed to store source secret", "source_id", id, "error", err)
+		}
+	}
 	writeJSON(w, http.StatusOK, src)
 }
 
@@ -115,6 +125,7 @@ func (h *SourceHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"failed to delete source"}`, http.StatusInternalServerError)
 		return
 	}
+	_ = h.sourceSvc.ForgetSecret(r.Context(), id)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -146,6 +157,12 @@ func (h *SourceHandler) EnrichGeo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"queued": count})
+}
+
+// Presets returns the built-in catalog of known proxy providers so the dashboard
+// can offer one-click source presets.
+func (h *SourceHandler) Presets(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]interface{}{"presets": services.ListPresets()})
 }
 
 // writeJSON is a helper to encode JSON responses

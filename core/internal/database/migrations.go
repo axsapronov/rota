@@ -615,6 +615,28 @@ var migrations = []Migration{
 			DROP TABLE IF EXISTS pool_protocol_filters;
 		`,
 	},
+	{
+		Version:     30,
+		Description: "Extend proxy_sources with auth, format, mapping and query_params for connector-style sources",
+		Up: `
+			ALTER TABLE proxy_sources
+			  ADD COLUMN IF NOT EXISTS auth_type     VARCHAR(20)  NOT NULL DEFAULT 'none',
+			  ADD COLUMN IF NOT EXISTS auth_header   VARCHAR(64)  NOT NULL DEFAULT '',
+			  ADD COLUMN IF NOT EXISTS auth_username VARCHAR(255) NOT NULL DEFAULT '',
+			  ADD COLUMN IF NOT EXISTS format        VARCHAR(10)  NOT NULL DEFAULT 'text',
+			  ADD COLUMN IF NOT EXISTS mapping       JSONB        NOT NULL DEFAULT '{}'::jsonb,
+			  ADD COLUMN IF NOT EXISTS query_params  JSONB        NOT NULL DEFAULT '{}'::jsonb;
+		`,
+		Down: `
+			ALTER TABLE proxy_sources
+			  DROP COLUMN IF EXISTS auth_type,
+			  DROP COLUMN IF EXISTS auth_header,
+			  DROP COLUMN IF EXISTS auth_username,
+			  DROP COLUMN IF EXISTS format,
+			  DROP COLUMN IF EXISTS mapping,
+			  DROP COLUMN IF EXISTS query_params;
+		`,
+	},
 }
 
 // Migrate runs all pending migrations

@@ -17,6 +17,7 @@ import {
   ProxySource,
   CreateSourceRequest,
   UpdateSourceRequest,
+  SourcePreset,
   ProxyPool,
   PoolProxy,
   GeoSummaryItem,
@@ -400,6 +401,10 @@ class ApiClient {
   // ── Proxy Sources ─────────────────────────────────────────────────────────
   async getSources(): Promise<{ sources: ProxySource[] }> {
     return this.request("/api/v1/sources")
+  }
+
+  async getPresets(): Promise<{ presets: SourcePreset[] }> {
+    return this.request("/api/v1/sources/presets")
   }
 
   async createSource(req: CreateSourceRequest): Promise<ProxySource> {

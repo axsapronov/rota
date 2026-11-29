@@ -64,3 +64,31 @@ func (r *SecretRepository) get(ctx context.Context) (string, error) {
 	}
 	return v, nil
 }
+
+// Get returns the stored value for an arbitrary key, or "" if absent.
+func (r *SecretRepository) Get(ctx context.Context, key string) (string, error) {
+	var v string
+	err := r.db.Pool.QueryRow(ctx, `SELECT value FROM system_secrets WHERE key = $1`, key).Scan(&v)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", nil
+		}
+		return "", fmt.Errorf("read secret %q: %w", key, err)
+	}
+	return v, nil
+}
+
+// Set upserts the value for an arbitrary key.
+func (r *SecretRepository) Set(ctx context.Context, key, value string) error {
+	_, err := r.db.Pool.Exec(ctx,
+		`INSERT INTO system_secrets (key, value) VALUES ($1, $2)
+		 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+		key, value)
+	return err
+}
+
+// Delete removes the value for an arbitrary key (no-op if absent).
+func (r *SecretRepository) Delete(ctx context.Context, key string) error {
+	_, err := r.db.Pool.Exec(ctx, `DELETE FROM system_secrets WHERE key = $1`, key)
+	return err
+}

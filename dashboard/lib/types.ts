@@ -268,6 +268,17 @@ export interface ProxyTestResult {
 }
 
 // ── Proxy Sources ──────────────────────────────────────────────────────────
+export type SourceAuthType = "none" | "api_key" | "bearer" | "basic" | "query"
+export type SourceFormat = "text" | "json" | "csv"
+
+export interface SourceMapping {
+  items_path?: string
+  ip?: string
+  port?: string
+  user?: string
+  pass?: string
+}
+
 export interface ProxySource {
   id: number
   name: string
@@ -283,6 +294,12 @@ export interface ProxySource {
   cleanup_days: number
   created_at: string
   updated_at: string
+  auth_type: SourceAuthType
+  auth_header: string
+  auth_username: string
+  format: SourceFormat
+  mapping: SourceMapping
+  query_params: Record<string, string>
 }
 
 export interface CreateSourceRequest {
@@ -293,6 +310,13 @@ export interface CreateSourceRequest {
   interval_minutes: number
   cleanup_enabled?: boolean
   cleanup_days?: number
+  auth_type?: SourceAuthType
+  auth_header?: string
+  auth_username?: string
+  format?: SourceFormat
+  mapping?: SourceMapping
+  query_params?: Record<string, string>
+  auth_secret?: string      // input-only; never returned by the API
 }
 
 export interface UpdateSourceRequest {
@@ -303,6 +327,24 @@ export interface UpdateSourceRequest {
   interval_minutes?: number
   cleanup_enabled?: boolean
   cleanup_days?: number
+  auth_type?: SourceAuthType
+  auth_header?: string
+  auth_username?: string
+  format?: SourceFormat
+  mapping?: SourceMapping
+  query_params?: Record<string, string>
+  auth_secret?: string      // input-only; empty leaves the stored secret unchanged
+}
+
+export interface SourcePreset {
+  id: string
+  label: string
+  url: string
+  format: SourceFormat
+  auth_type: SourceAuthType
+  auth_header: string
+  query_params: Record<string, string>
+  mapping: SourceMapping
 }
 
 // ── Proxy Pools ────────────────────────────────────────────────────────────

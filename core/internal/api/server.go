@@ -78,6 +78,7 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 	poolRepo := repository.NewPoolRepository(db)
 	userRepo := repository.NewUserRepository(db)
 	adminRepo := repository.NewAdminRepository(db)
+	secretRepo := repository.NewSecretRepository(db)
 
 	// Seed admin credentials from env on first start (no-op if already seeded).
 	// If the password was auto-generated (ROTA_ADMIN_PASSWORD unset), surface it
@@ -97,7 +98,7 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 	// JWT_SECRET overrides it for operators who manage the key themselves.
 	jwtSecret := cfg.JWTSecret
 	if jwtSecret == "" {
-		secret, created, err := repository.NewSecretRepository(db).EnsureJWTSecret(context.Background())
+		secret, created, err := secretRepo.EnsureJWTSecret(context.Background())
 		if err != nil {
 			log.Warn("failed to load persisted JWT secret; sessions will not survive this restart", "error", err)
 			secret = generateJWTSecret()
@@ -115,7 +116,7 @@ func New(cfg *config.Config, log *logger.Logger, db *database.DB) *Server {
 
 	// GeoIP + source + pool services
 	geoSvc := services.NewGeoIPService(settingsRepo, log, cfg.GeoIP)
-	sourceSvc := services.NewSourceService(sourceRepo, proxyRepo, poolRepo, geoSvc, log)
+	sourceSvc := services.NewSourceService(sourceRepo, proxyRepo, poolRepo, geoSvc, secretRepo, log)
 	// NOTE: Intentionally NOT wiring healthChecker into sourceSvc or starting a
 	// global periodic health check. The global HealthChecker uses a lenient
 	// 60s timeout and was flapping pool-marked 'failed' proxies back to 'active',
@@ -451,6 +452,7 @@ func (s *Server) setupRoutes() {
 
 		// Proxy Sources
 		r.Get("/sources", s.sourceHandler.List)
+		r.Get("/sources/presets", s.sourceHandler.Presets)
 		r.Post("/sources", s.sourceHandler.Create)
 		r.Put("/sources/{id}", s.sourceHandler.Update)
 		r.Delete("/sources/{id}", s.sourceHandler.Delete)

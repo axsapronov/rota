@@ -3,12 +3,16 @@ package services
 import (
 	"bufio"
 	"context"
+	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -167,6 +171,7 @@ type SourceService struct {
 	proxyRepo  *repository.ProxyRepository
 	poolRepo   *repository.PoolRepository
 	geoSvc     *GeoIPService
+	secretRepo *repository.SecretRepository
 	geoQueue   *geoQueue
 	tester     ProxyTester // optional: auto health-check after import
 	logger     *logger.Logger
@@ -188,6 +193,7 @@ func NewSourceService(
 	proxyRepo *repository.ProxyRepository,
 	poolRepo *repository.PoolRepository,
 	geoSvc *GeoIPService,
+	secretRepo *repository.SecretRepository,
 	log *logger.Logger,
 ) *SourceService {
 	return &SourceService{
@@ -195,6 +201,7 @@ func NewSourceService(
 		proxyRepo:  proxyRepo,
 		poolRepo:   poolRepo,
 		geoSvc:     geoSvc,
+		secretRepo: secretRepo,
 		geoQueue:   newGeoQueue(),
 		logger:     log,
 		client:     &http.Client{Timeout: 30 * time.Second},
@@ -205,6 +212,24 @@ func NewSourceService(
 // SetHealthChecker sets the proxy tester for auto health checks after import.
 func (s *SourceService) SetHealthChecker(t ProxyTester) {
 	s.tester = t
+}
+
+// StoreSecret persists a source's auth secret (API key / password). Called by the
+// API handler after create/update when the client supplied a secret. An empty
+// secret is a no-op so an omitted field never wipes a stored value.
+func (s *SourceService) StoreSecret(ctx context.Context, sourceID int, secret string) error {
+	if s.secretRepo == nil || secret == "" {
+		return nil
+	}
+	return s.secretRepo.Set(ctx, sourceSecretKey(sourceID), secret)
+}
+
+// ForgetSecret removes a source's auth secret. Called on source deletion.
+func (s *SourceService) ForgetSecret(ctx context.Context, sourceID int) error {
+	if s.secretRepo == nil {
+		return nil
+	}
+	return s.secretRepo.Delete(ctx, sourceSecretKey(sourceID))
 }
 
 // Start runs a background goroutine that checks for due sources every
@@ -451,11 +476,25 @@ func (s *SourceService) syncAllPools(ctx context.Context) {
 //   - imported = number of NEW proxies created this fetch
 //   - total    = total number of parseable proxy lines returned by the source
 func (s *SourceService) fetchAndImport(ctx context.Context, src *models.ProxySource) (int, int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, src.URL, nil)
+	finalURL, err := buildSourceURL(src)
+	if err != nil {
+		return 0, 0, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, finalURL, nil)
 	if err != nil {
 		return 0, 0, fmt.Errorf("failed to build request: %w", err)
 	}
 	req.Header.Set("User-Agent", "Rota-SourceFetcher/1.0")
+
+	// Load the source's secret (if any) and apply the configured auth. The
+	// secret value is never written to the logs.
+	secret := ""
+	if s.secretRepo != nil && src.AuthType != "" && src.AuthType != "none" {
+		secret, _ = s.secretRepo.Get(ctx, sourceSecretKey(src.ID))
+	}
+	if err := applyAuth(req, src, secret); err != nil {
+		return 0, 0, err
+	}
 
 	resp, err := s.client.Do(req)
 	if err != nil {
@@ -467,7 +506,17 @@ func (s *SourceService) fetchAndImport(ctx context.Context, src *models.ProxySou
 		return 0, 0, fmt.Errorf("unexpected HTTP %d from %s", resp.StatusCode, src.URL)
 	}
 
-	parsed, err := parseProxyList(resp.Body)
+	var parsed []parsedProxy
+	switch src.Format {
+	case "", "text":
+		parsed, err = parseProxyList(resp.Body)
+	case "json":
+		parsed, err = parseJSONList(resp.Body, src.Mapping)
+	case "csv":
+		parsed, err = parseCSVList(resp.Body, src.Mapping)
+	default:
+		return 0, 0, fmt.Errorf("unknown source format %q", src.Format)
+	}
 	if err != nil {
 		return 0, 0, fmt.Errorf("parse failed: %w", err)
 	}
@@ -636,4 +685,244 @@ func parseProxyList(r io.Reader) ([]parsedProxy, error) {
 		}
 	}
 	return proxies, scanner.Err()
+}
+
+// sourceSecretKey is the system_secrets key under which a source's auth secret
+// (API key / password) is stored.
+func sourceSecretKey(id int) string {
+	return fmt.Sprintf("source_auth:%d", id)
+}
+
+// placeholderRe matches {name} placeholders in a source URL.
+var placeholderRe = regexp.MustCompile(`\{([a-zA-Z0-9_]+)\}`)
+
+// applyAuth sets the authentication for a request according to the source's
+// auth_type. secret is the stored secret value (API key or password).
+func applyAuth(req *http.Request, src *models.ProxySource, secret string) error {
+	switch src.AuthType {
+	case "", "none":
+		// no auth
+	case "api_key":
+		h := src.AuthHeader
+		if h == "" {
+			h = "X-API-Key"
+		}
+		req.Header.Set(h, secret)
+	case "bearer":
+		req.Header.Set("Authorization", "Bearer "+secret)
+	case "basic":
+		req.SetBasicAuth(src.AuthUsername, secret)
+	case "query":
+		p := src.AuthHeader
+		if p == "" {
+			p = "key"
+		}
+		q := req.URL.Query()
+		q.Set(p, secret)
+		req.URL.RawQuery = q.Encode()
+	default:
+		return fmt.Errorf("unknown auth type %q", src.AuthType)
+	}
+	return nil
+}
+
+// buildSourceURL resolves {placeholder} tokens in the source URL and appends its
+// query_params. Placeholders are substituted from the query_params map plus the
+// source's protocol; params not consumed as placeholders become the query string.
+func buildSourceURL(src *models.ProxySource) (string, error) {
+	u, err := url.Parse(src.URL)
+	if err != nil {
+		return "", fmt.Errorf("invalid source url: %w", err)
+	}
+
+	// Placeholder values: query params first, then the source protocol, so that
+	// {protocol} always resolves to the source's own protocol even if a param is
+	// also named "protocol".
+	vars := make(map[string]string, len(src.QueryParams)+1)
+	for k, v := range src.QueryParams {
+		vars[k] = v
+	}
+	vars["protocol"] = src.Protocol
+
+	consumed := map[string]bool{}
+	subst := func(s string) string {
+		return placeholderRe.ReplaceAllStringFunc(s, func(match string) string {
+			key := match[1 : len(match)-1]
+			if val, ok := vars[key]; ok {
+				consumed[key] = true
+				return val
+			}
+			return match
+		})
+	}
+	u.Path = subst(u.Path)
+
+	q := u.Query()
+	for k, v := range src.QueryParams {
+		if !consumed[k] {
+			q.Set(k, subst(v))
+		}
+	}
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
+// parseJSONList parses a JSON proxy list. m.ItemsPath points at the array of
+// records (empty = root is the array); each record is an object whose fields are
+// named by m.IP / m.Port / m.User / m.Pass. Bare-string array elements are also
+// accepted and parsed as plain ip:port lines.
+func parseJSONList(r io.Reader, m models.SourceMapping) ([]parsedProxy, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxSourceBytes))
+	if err != nil {
+		return nil, err
+	}
+	var root any
+	if err := json.Unmarshal(data, &root); err != nil {
+		return nil, fmt.Errorf("invalid json: %w", err)
+	}
+
+	ipField := m.IP
+	if ipField == "" {
+		ipField = "ip"
+	}
+	portField := m.Port
+	if portField == "" {
+		portField = "port"
+	}
+
+	var proxies []parsedProxy
+	for _, item := range navigateJSON(root, m.ItemsPath) {
+		switch rec := item.(type) {
+		case string:
+			if p, ok := parseProxyLine(rec); ok {
+				proxies = append(proxies, p)
+			}
+		case map[string]any:
+			ip := jsonString(rec[ipField])
+			port := jsonString(rec[portField])
+			if ip == "" || port == "" {
+				continue
+			}
+			pp := parsedProxy{address: ip + ":" + port}
+			if m.User != "" {
+				if u := jsonString(rec[m.User]); u != "" {
+					pp.username = &u
+				}
+			}
+			if m.Pass != "" {
+				if p := jsonString(rec[m.Pass]); p != "" {
+					pp.password = &p
+				}
+			}
+			proxies = append(proxies, pp)
+		}
+	}
+	return proxies, nil
+}
+
+// navigateJSON walks a dotted path through nested maps and indexed slices to
+// reach an array of records. It returns nil if the path does not resolve to a
+// slice. An empty path treats the root itself as the array.
+func navigateJSON(root any, path string) []any {
+	cur := root
+	if path == "" {
+		if arr, ok := cur.([]any); ok {
+			return arr
+		}
+		return nil
+	}
+	for _, part := range strings.Split(path, ".") {
+		switch node := cur.(type) {
+		case map[string]any:
+			cur = node[part]
+		case []any:
+			i, err := strconv.Atoi(part)
+			if err != nil || i < 0 || i >= len(node) {
+				return nil
+			}
+			cur = node[i]
+		default:
+			return nil
+		}
+	}
+	if arr, ok := cur.([]any); ok {
+		return arr
+	}
+	return nil
+}
+
+// jsonString renders a decoded JSON value as a string. Integral floats are
+// rendered without a trailing .0 so ports (often delivered as JSON numbers)
+// come out clean.
+func jsonString(v any) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case float64:
+		if t == math.Trunc(t) && math.Abs(t) < 1e15 {
+			return strconv.FormatInt(int64(t), 10)
+		}
+		return strconv.FormatFloat(t, 'f', -1, 64)
+	case bool:
+		return strconv.FormatBool(t)
+	case nil:
+		return ""
+	default:
+		return fmt.Sprintf("%v", t)
+	}
+}
+
+// parseCSVList parses a CSV proxy list. Column positions are resolved from the
+// header row using the names in m (falling back to "ip"/"host" and "port").
+func parseCSVList(r io.Reader, m models.SourceMapping) ([]parsedProxy, error) {
+	reader := csv.NewReader(io.LimitReader(r, maxSourceBytes))
+	reader.FieldsPerRecord = -1 // tolerate ragged rows
+	records, err := reader.ReadAll()
+	if err != nil {
+		return nil, err
+	}
+	if len(records) < 2 {
+		return nil, nil
+	}
+
+	idx := make(map[string]int, len(records[0]))
+	for i, h := range records[0] {
+		idx[strings.ToLower(strings.TrimSpace(h))] = i
+	}
+	col := func(names ...string) int {
+		for _, n := range names {
+			if i, ok := idx[strings.ToLower(n)]; ok {
+				return i
+			}
+		}
+		return -1
+	}
+	ipCol := col(m.IP, "ip", "host", "address")
+	portCol := col(m.Port, "port")
+	userCol := col(m.User, "user", "username", "login")
+	passCol := col(m.Pass, "pass", "password")
+
+	var proxies []parsedProxy
+	for _, rec := range records[1:] {
+		get := func(c int) string {
+			if c >= 0 && c < len(rec) {
+				return strings.TrimSpace(rec[c])
+			}
+			return ""
+		}
+		ip := get(ipCol)
+		port := get(portCol)
+		if ip == "" || port == "" {
+			continue
+		}
+		pp := parsedProxy{address: ip + ":" + port}
+		if u := get(userCol); u != "" {
+			pp.username = &u
+		}
+		if p := get(passCol); p != "" {
+			pp.password = &p
+		}
+		proxies = append(proxies, pp)
+	}
+	return proxies, nil
 }

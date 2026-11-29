@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -25,7 +26,8 @@ const sourceColumns = `
 	id, name, url, protocol, enabled, interval_minutes,
 	last_fetched_at, last_count, last_total, last_error,
 	cleanup_enabled, cleanup_days,
-	created_at, updated_at
+	created_at, updated_at,
+	auth_type, auth_header, auth_username, format, mapping, query_params
 `
 
 // scanSource scans a single row into ProxySource. row can be pgx.Row or pgx.Rows.
@@ -34,12 +36,25 @@ type rowScanner interface {
 }
 
 func scanSource(r rowScanner, s *models.ProxySource) error {
-	return r.Scan(
+	var mappingBytes, queryParamsBytes []byte
+	err := r.Scan(
 		&s.ID, &s.Name, &s.URL, &s.Protocol, &s.Enabled,
 		&s.IntervalMinutes, &s.LastFetchedAt, &s.LastCount, &s.LastTotal, &s.LastError,
 		&s.CleanupEnabled, &s.CleanupDays,
 		&s.CreatedAt, &s.UpdatedAt,
+		&s.AuthType, &s.AuthHeader, &s.AuthUsername, &s.Format,
+		&mappingBytes, &queryParamsBytes,
 	)
+	if err != nil {
+		return err
+	}
+	if len(mappingBytes) > 0 {
+		_ = json.Unmarshal(mappingBytes, &s.Mapping)
+	}
+	if len(queryParamsBytes) > 0 {
+		_ = json.Unmarshal(queryParamsBytes, &s.QueryParams)
+	}
+	return nil
 }
 
 // List returns all proxy sources
@@ -79,6 +94,38 @@ func (r *SourceRepository) GetByID(ctx context.Context, id int) (*models.ProxySo
 	return &s, nil
 }
 
+// jsonBytes marshals v to JSON bytes, coercing null/empty to {} so JSONB
+// columns always hold an object.
+func jsonBytes(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil || len(b) == 0 || string(b) == "null" {
+		return []byte("{}")
+	}
+	return b
+}
+
+// strOrNull dereferences a *string into a query param value: a nil pointer
+// becomes SQL NULL (so COALESCE keeps the existing column), else the value.
+func strOrNull(p *string) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+// jsonOrNull marshals a pointer-to-struct/map into a JSONB query param: a nil
+// pointer becomes SQL NULL, else the marshaled bytes.
+func jsonOrNull[T any](p *T) any {
+	if p == nil {
+		return nil
+	}
+	b, err := json.Marshal(*p)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
 // Create inserts a new source
 func (r *SourceRepository) Create(ctx context.Context, req models.CreateProxySourceRequest) (*models.ProxySource, error) {
 	// Default cleanup_days to 7 if cleanup is enabled but days not provided
@@ -86,17 +133,28 @@ func (r *SourceRepository) Create(ctx context.Context, req models.CreateProxySou
 	if cleanupDays <= 0 {
 		cleanupDays = 7
 	}
+	authType := req.AuthType
+	if authType == "" {
+		authType = "none"
+	}
+	format := req.Format
+	if format == "" {
+		format = "text"
+	}
 	query := `
 		INSERT INTO proxy_sources (
 			name, url, protocol, enabled, interval_minutes,
-			cleanup_enabled, cleanup_days
+			cleanup_enabled, cleanup_days,
+			auth_type, auth_header, auth_username, format, mapping, query_params
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		RETURNING ` + sourceColumns
 	var s models.ProxySource
 	err := scanSource(r.db.Pool.QueryRow(ctx, query,
 		req.Name, req.URL, req.Protocol, req.Enabled, req.IntervalMinutes,
 		req.CleanupEnabled, cleanupDays,
+		authType, req.AuthHeader, req.AuthUsername, format,
+		jsonBytes(req.Mapping), jsonBytes(req.QueryParams),
 	), &s)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create source: %w", err)
@@ -115,13 +173,22 @@ func (r *SourceRepository) Update(ctx context.Context, id int, req models.Update
 			interval_minutes = CASE WHEN $5 > 0 THEN $5 ELSE interval_minutes END,
 			cleanup_enabled  = COALESCE($6, cleanup_enabled),
 			cleanup_days     = CASE WHEN $7 > 0 THEN $7 ELSE cleanup_days END,
+			auth_type        = COALESCE($8, auth_type),
+			auth_header      = COALESCE($9, auth_header),
+			auth_username    = COALESCE($10, auth_username),
+			format           = COALESCE($11, format),
+			mapping          = COALESCE($12, mapping),
+			query_params     = COALESCE($13, query_params),
 			updated_at       = NOW()
-		WHERE id = $8
+		WHERE id = $14
 		RETURNING ` + sourceColumns
 	var s models.ProxySource
 	err := scanSource(r.db.Pool.QueryRow(ctx, query,
 		req.Name, req.URL, req.Protocol, req.Enabled, req.IntervalMinutes,
-		req.CleanupEnabled, req.CleanupDays, id,
+		req.CleanupEnabled, req.CleanupDays,
+		strOrNull(req.AuthType), strOrNull(req.AuthHeader), strOrNull(req.AuthUsername),
+		strOrNull(req.Format), jsonOrNull(req.Mapping), jsonOrNull(req.QueryParams),
+		id,
 	), &s)
 	if err == pgx.ErrNoRows {
 		return nil, nil
