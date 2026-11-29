@@ -74,6 +74,7 @@ const DEFAULT_POOL_FORM: CreatePoolRequest = {
   enabled: true,
   isp_filters: [],
   tag_filters: [],
+  protocol_filters: [],
 }
 
 const URL_DEFAULTS = { tab: "pools", pool: "" }
@@ -225,6 +226,7 @@ function PoolsPage() {
       geo_filters: p.geo_filters ?? [],
       isp_filters: p.isp_filters ?? [],
       tag_filters: p.tag_filters ?? [],
+      protocol_filters: p.protocol_filters ?? [],
     })
     setNewGeoCountry("")
     setNewGeoCity("")
@@ -549,6 +551,7 @@ function PoolsPage() {
                             <span>{ROTATION_LABELS[pool.rotation_method] || pool.rotation_method}</span>
                             {geoFiltersOf(pool).length > 0 && <span className="truncate font-mono">{geoFiltersOf(pool).join(", ")}</span>}
                             {(pool.tag_filters?.length ?? 0) > 0 && <span className="truncate">tags: {pool.tag_filters!.join(", ")}</span>}
+                            {(pool.protocol_filters?.length ?? 0) > 0 && <span className="truncate">proto: {pool.protocol_filters!.join(", ")}</span>}
                           </span>
                           <UsageBar value={share} className="mt-2" tone={pool.total_proxies > 0 && pool.active_proxies === 0 ? "critical" : "default"} />
                         </button>
@@ -610,7 +613,7 @@ function PoolsPage() {
                             label: "Filters",
                             wide: true,
                             value:
-                              geoFiltersOf(selectedPool).length + (selectedPool.tag_filters?.length ?? 0) + (selectedPool.isp_filters?.length ?? 0) === 0 ? (
+                              geoFiltersOf(selectedPool).length + (selectedPool.tag_filters?.length ?? 0) + (selectedPool.isp_filters?.length ?? 0) + (selectedPool.protocol_filters?.length ?? 0) === 0 ? (
                                 <span className="text-muted-foreground">none — membership is manual</span>
                               ) : (
                                 <span className="flex flex-wrap gap-1">
@@ -622,6 +625,9 @@ function PoolsPage() {
                                   ))}
                                   {(selectedPool.isp_filters ?? []).map((i) => (
                                     <Tag key={`i-${i}`}>isp: {i}</Tag>
+                                  ))}
+                                  {(selectedPool.protocol_filters ?? []).map((p) => (
+                                    <Tag key={`p-${p}`} strong>proto: {p}</Tag>
                                   ))}
                                 </span>
                               ),
@@ -777,7 +783,7 @@ function PoolsPage() {
           <form onSubmit={handleSave} className="space-y-5">
             <DialogHeader>
               <DialogTitle>{editPool ? "Edit pool" : "Create pool"}</DialogTitle>
-              <DialogDescription>A pool needs at least one country, tag or ISP filter to sync members on its own; otherwise add proxies by hand.</DialogDescription>
+              <DialogDescription>A pool needs at least one country, tag, ISP or protocol filter to sync members on its own; otherwise add proxies by hand.</DialogDescription>
             </DialogHeader>
 
             <div className="grid grid-cols-2 gap-3">
@@ -883,6 +889,37 @@ function PoolsPage() {
               <Label>ISP filters</Label>
               <TagInput value={form.isp_filters ?? []} onChange={(isp_filters) => setForm({ ...form, isp_filters })} suggestions={ispList} placeholder="Comcast" />
               <p className="text-muted-foreground text-[0.6875rem] leading-4">Matches proxies whose ISP contains any of these.</p>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label>Protocol filters</Label>
+              <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+                {(["http", "https", "socks4", "socks4a", "socks5"] as const).map((proto) => {
+                  const selected = (form.protocol_filters ?? []).includes(proto)
+                  return (
+                    <label key={proto} className="flex items-center gap-1.5 text-sm cursor-pointer select-none">
+                      <Checkbox
+                        checked={selected}
+                        onCheckedChange={(checked) => {
+                          const current = form.protocol_filters ?? []
+                          setForm({
+                            ...form,
+                            protocol_filters: checked === true ? [...current, proto] : current.filter((p) => p !== proto),
+                          })
+                        }}
+                      />
+                      {proto}
+                    </label>
+                  )
+                })}
+              </div>
+              <p className="text-muted-foreground text-[0.6875rem] leading-4">
+                Restricts the pool to proxies using only the selected protocols (AND with geo/ISP/tag filters above). Leave empty for all.
+                <br />• <span className="font-mono">http</span> / <span className="font-mono">https</span> — HTTP proxies supporting CONNECT tunneling (https = TLS to the proxy itself)
+                <br />• <span className="font-mono">socks5</span> — SOCKS5, native TCP tunneling
+                <br />• <span className="font-mono">socks4</span> / <span className="font-mono">socks4a</span> — legacy, no reliable HTTPS tunneling
+                <br />For HTTPS scraping select <span className="font-mono">http + https + socks5</span>.
+              </p>
             </div>
 
             <div className="grid grid-cols-2 gap-3">

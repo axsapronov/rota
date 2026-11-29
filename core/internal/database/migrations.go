@@ -558,6 +558,63 @@ var migrations = []Migration{
 		`,
 		Down: `DROP TABLE IF EXISTS system_secrets;`,
 	},
+	{
+		Version:     26,
+		Description: "Seed global_health_check setting (enabled, 30 min) for existing installations",
+		Up: `
+			INSERT INTO settings (key, value, updated_at) VALUES
+			('global_health_check', '{"enabled": true, "interval_minutes": 30}'::jsonb, NOW())
+			ON CONFLICT (key) DO NOTHING;
+		`,
+		Down: `
+			DELETE FROM settings WHERE key = 'global_health_check';
+		`,
+	},
+	{
+		Version:     27,
+		Description: "Add orphan/idle TTL settings to healthcheck (6h/24h defaults, 0 disables the filter)",
+		Up: `
+			UPDATE settings
+			SET value = jsonb_set(
+				jsonb_set(value, '{orphan_ttl_minutes}', '360', true),
+				'{idle_ttl_minutes}', '1440', true
+			)
+			WHERE key = 'healthcheck';
+		`,
+		Down: `
+			UPDATE settings
+			SET value = value - 'orphan_ttl_minutes' - 'idle_ttl_minutes'
+			WHERE key = 'healthcheck';
+		`,
+	},
+	{
+		Version:     28,
+		Description: "Partial index on proxies(last_check) for TTL-filtered orphan/idle health-check sweeps",
+		Up: `
+			CREATE INDEX IF NOT EXISTS idx_proxies_last_check
+				ON proxies (last_check)
+				WHERE status <> 'dead';
+		`,
+		Down: `
+			DROP INDEX IF EXISTS idx_proxies_last_check;
+		`,
+	},
+	{
+		Version:     29,
+		Description: "Protocol filters for pools (cross-cutting restriction on proxy protocol)",
+		Up: `
+			CREATE TABLE IF NOT EXISTS pool_protocol_filters (
+				id       SERIAL PRIMARY KEY,
+				pool_id  INTEGER NOT NULL REFERENCES proxy_pools(id) ON DELETE CASCADE,
+				protocol VARCHAR(10) NOT NULL,
+				UNIQUE (pool_id, protocol)
+			);
+			CREATE INDEX IF NOT EXISTS idx_pool_protocol_filters_pool_id ON pool_protocol_filters(pool_id);
+		`,
+		Down: `
+			DROP TABLE IF EXISTS pool_protocol_filters;
+		`,
+	},
 }
 
 // Migrate runs all pending migrations
