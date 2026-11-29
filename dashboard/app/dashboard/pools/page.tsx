@@ -983,7 +983,13 @@ function PoolsPage() {
                   )
                 })}
               </div>
-              <p className="text-muted-foreground text-[0.6875rem] leading-4">Restricts the pool to these protocols only — applied on top of the geo/ISP/tag filters above. Leave empty for all protocols.</p>
+              <p className="text-muted-foreground text-[0.6875rem] leading-4">
+                Restricts the pool to proxies using only the selected protocols (AND with geo/ISP/tag filters above). Leave empty for all.
+                <br />• <span className="font-mono">http</span> / <span className="font-mono">https</span> — HTTP proxies supporting CONNECT tunneling (https = TLS to the proxy itself)
+                <br />• <span className="font-mono">socks5</span> — SOCKS5, native TCP tunneling
+                <br />• <span className="font-mono">socks4</span> / <span className="font-mono">socks4a</span> — legacy, no reliable HTTPS tunneling
+                <br />For HTTPS scraping select <span className="font-mono">http + https + socks5</span>.
+              </p>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
