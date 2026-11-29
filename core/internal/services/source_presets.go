@@ -23,7 +23,7 @@ func ListPresets() []models.SourcePreset {
 			URL:         "https://proxylist.geonode.com/api/proxy-list",
 			Format:      "json",
 			AuthType:    "none",
-			QueryParams: map[string]string{"limit": "100", "page": "1", "country": "all"},
+			QueryParams: map[string]string{"limit": "100", "page": "1"},
 			Mapping:     models.SourceMapping{ItemsPath: "data", IP: "ip", Port: "port"},
 		},
 		{
