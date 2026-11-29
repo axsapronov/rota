@@ -388,6 +388,7 @@ export default function SourcesPage() {
                     <SelectValue placeholder="Custom / manual" />
                   </SelectTrigger>
                   <SelectContent>
+                    <SelectItem value="">Custom / manual</SelectItem>
                     {presets.map((p) => (
                       <SelectItem key={p.id} value={p.id}>{p.label}</SelectItem>
                     ))}
